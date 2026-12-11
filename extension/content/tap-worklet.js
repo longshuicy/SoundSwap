@@ -1,4 +1,5 @@
-// AudioWorklet: downmix the video's audio to mono 16 kHz and post ~100 ms blocks.
+// AudioWorklet: downmix the video's audio to mono 16 kHz and post ~100 ms blocks, each with
+// `end`, the audio-clock time just after its last sample (exact, unlike main-thread timers).
 // Loaded with audioWorklet.addModule(), so this file is an ES module.
 import "../shared/resampler.js";
 
@@ -16,6 +17,7 @@ class SoundSwapTap extends AudioWorkletProcessor {
   process(inputs) {
     const input = inputs[0];
     if (input && input.length) {
+      const end = currentTime + input[0].length / sampleRate;
       const out = this.resampler.process(input);
       let i = 0;
       while (i < out.length) {
@@ -24,7 +26,9 @@ class SoundSwapTap extends AudioWorkletProcessor {
         this.fill += n;
         i += n;
         if (this.fill === BLOCK) {
-          this.port.postMessage(this.pending, [this.pending.buffer]);
+          // Samples after this block in `out` are newer; their share is subtracted from `end`.
+          const blockEnd = end - (out.length - i) / 16000;
+          this.port.postMessage({ samples: this.pending, end: blockEnd }, [this.pending.buffer]);
           this.pending = new Float32Array(BLOCK);
           this.fill = 0;
         }

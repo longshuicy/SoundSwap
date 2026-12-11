@@ -127,29 +127,26 @@
   const RISE_RATIO = 0.25;
 
   /**
-   * Track when a rule's score began rising: returns the timestamp (ms) of the first window of
-   * the current rise, or null while the score is low.
+   * Track where a rule's sound began. Times are audio-clock seconds of each window's newest
+   * sample. Returns the end time of the last window before the score rose (the sound entered
+   * after it), or null while the score is low.
    */
-  function trackRise(prevRiseAt, raw, threshold, now) {
+  function trackRise(prevRiseFrom, raw, threshold, prevWindowEnd) {
     if (raw < RISE_RATIO * threshold) return null;
-    return prevRiseAt == null ? now : prevRiseAt;
+    if (prevRiseFrom != null) return prevRiseFrom;
+    return prevWindowEnd == null ? -Infinity : prevWindowEnd;
   }
 
   /**
-   * Seconds from now until the onset of a just-detected sound reaches the speakers.
-   * @param {object} o
-   *   riseAt      ms timestamp from trackRise (null if unknown)
-   *   now         ms timestamp of this window
-   *   lookaheadSec  how long the audio is held back before the speakers
-   *   windowSec   classifier window length (the sound started at most this long ago)
-   *   slackSec    tick interval + audio delivery lag: how much earlier than riseAt it may have started
-   *   marginSec   how much early to act (fade time, speech start-up)
+   * Audio-clock time at which a just-detected sound started.
+   * The sound is in the current window, so it started no earlier than windowEnd − windowSec;
+   * it entered after the last low-score window, less slackSec in case that window already held
+   * a faint start of it.
    */
-  function onsetOffsetSec({ riseAt, now, lookaheadSec, windowSec, slackSec = 0.2, marginSec = 0.1 }) {
-    const earliest = now - (windowSec + slackSec) * 1000;
-    const start = riseAt == null ? earliest : Math.max(earliest, riseAt - slackSec * 1000);
-    const heardAt = start + lookaheadSec * 1000;
-    return Math.max(0, (heardAt - now) / 1000 - marginSec);
+  function estimateOnset({ riseFrom, windowEnd, windowSec, slackSec = 0.15 }) {
+    const earliest = windowEnd - windowSec;
+    if (riseFrom == null || !Number.isFinite(riseFrom)) return earliest;
+    return Math.min(windowEnd, Math.max(earliest, riseFrom - slackSec));
   }
 
   /** Replace {sound} in the phrase with the triggering class name. */
@@ -170,7 +167,7 @@
     renderPhrase,
     RISE_RATIO,
     trackRise,
-    onsetOffsetSec,
+    estimateOnset,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;

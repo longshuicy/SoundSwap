@@ -7,9 +7,10 @@
  * ducks the gain and speaks the rule's phrase.
  *
  * Lookahead: the classifier hears the audio as soon as it is decoded, but the speakers get it
- * `lookaheadMs` later. When a rule fires, the sound's onset is estimated from when its score
- * started rising (rules.trackRise), and the duck and phrase are scheduled for when that onset
- * reaches the speakers. Releases wait the full lookahead so the tail is not let through.
+ * `lookaheadMs` later. Every audio block carries its audio-clock time, so when a rule fires the
+ * sound's onset is located on that clock (rules.trackRise / estimateOnset) and the duck and
+ * phrase are scheduled for onset + lookahead: the moment that onset reaches the speakers.
+ * Releases wait until everything classified so far has played, so the tail is not let through.
  */
 (function () {
   "use strict";
@@ -47,7 +48,9 @@
   const pendingTimers = new Set(); // delayed speech/toasts, cleared when turned off
 
   const lookaheadSec = () => (settings.enabled ? settings.lookaheadMs / 1000 : 0);
-  const riseAt = {}; // ruleId -> ms when its score began rising (null while low)
+  const riseFrom = {}; // ruleId -> audio time the sound entered after (null while low)
+  let ringEnd = null; // audio-clock time just after the newest sample in `ring`
+  let prevWindowEnd = null; // ringEnd at the previous classification
 
   function later(fn, sec) {
     if (sec <= 0) return fn();
@@ -178,7 +181,11 @@
         channelCountMode: "explicit",
         channelCount: 2,
       });
-      node.port.onmessage = (ev) => onSamples(video, ev.data);
+      node.port.onmessage = (ev) => {
+        const d = ev.data; // { samples, end }; a bare Float32Array from an older worklet
+        if (d instanceof Float32Array) onSamples(video, d, ac.currentTime);
+        else if (d && d.samples) onSamples(video, d.samples, d.end);
+      };
       source.connect(node);
       graph.tap = node;
     } else {
@@ -188,7 +195,7 @@
         const ib = ev.inputBuffer;
         const chans = [];
         for (let c = 0; c < ib.numberOfChannels; c++) chans.push(ib.getChannelData(c));
-        onSamples(video, resampler.process(chans));
+        onSamples(video, resampler.process(chans), ac.currentTime);
       };
       // ScriptProcessor only runs when connected to the destination; route through a muted gain.
       const sink = ac.createGain();
@@ -200,9 +207,12 @@
     return graph;
   }
 
-  function onSamples(video, samples) {
-    if (!video.paused) ring.push(samples);
+  function onSamples(video, samples, end) {
+    if (video.paused) return;
+    ring.push(samples);
+    ringEnd = end;
   }
+
 
   function applyLookahead() {
     if (!ctx) return;
@@ -226,14 +236,15 @@
     m.gain.setTargetAtTime(1, t + sec, 0.02);
   }
 
-  function setGain(target, fadeMs, offsetSec = 0) {
+  /** atTime: audio-clock time to start the change (clamped to now). */
+  function setGain(target, fadeMs, atTime = 0) {
     if (!ctx) {
       currentGain = target;
       return;
     }
     if (Math.abs(target - currentGain) < 1e-4) return;
     currentGain = target;
-    const t = ctx.currentTime + offsetSec;
+    const t = Math.max(ctx.currentTime, atTime);
     const tau = Math.max(fadeMs, 1) / 1000 / 3; // ~95% of the way after fadeMs
     for (const v of videos) {
       const g = graphs.get(v)?.gain;
@@ -260,6 +271,7 @@
     video.addEventListener("pause", updateStatus);
     video.addEventListener("seeking", () => {
       ring.clear();
+      prevWindowEnd = null;
       muteFor(video, lookaheadSec());
     });
     if (!video.paused) onPlay();
@@ -310,38 +322,36 @@
     if (busy || !settings.enabled || !classifier?.model || !playingVideo() || !ring.isFull()) return;
     busy = true;
     try {
+      const windowEnd = ringEnd;
       const scores = await classifier.classify(ring.read());
       const now = performance.now();
+      const L = lookaheadSec();
       let fadeMs = 80;
-      let duckOffset = Infinity;
+      let duckAt = Infinity;
       for (const { rule, indices } of resolvedRules) {
         const raw = R.ruleScore(scores, indices);
-        riseAt[rule.id] = R.trackRise(riseAt[rule.id] ?? null, raw, rule.advanced.threshold, now);
+        riseFrom[rule.id] = R.trackRise(riseFrom[rule.id] ?? null, raw, rule.advanced.threshold, prevWindowEnd);
         const { state, events } = R.stepRule(ruleStates[rule.id] || R.createRuleState(), raw, rule.advanced, now);
         ruleStates[rule.id] = state;
         if (R.isDucking(state)) fadeMs = Math.min(fadeMs, rule.advanced.fadeMs);
         if (events.includes("start")) {
-          const offset = R.onsetOffsetSec({
-            riseAt: riseAt[rule.id],
-            now,
-            lookaheadSec: lookaheadSec(),
-            windowSec: WINDOW_SEC,
-            slackSec: (CLASSIFY_EVERY_MS + 100) / 1000,
-            marginSec: Math.max(0.05, rule.advanced.fadeMs / 1000),
-          });
-          duckOffset = Math.min(duckOffset, offset);
-          onRuleStart(rule, scores, indices, offset, now);
+          const onset = R.estimateOnset({ riseFrom: riseFrom[rule.id], windowEnd, windowSec: WINDOW_SEC });
+          // Start fading in time to be fully down when the onset is heard.
+          const at = onset + L - Math.max(0.05, rule.advanced.fadeMs / 1000);
+          duckAt = Math.min(duckAt, at);
+          onRuleStart(rule, scores, indices, at, windowEnd - onset);
         }
         if (events.includes("end")) log(`rule ${rule.id} released`);
       }
+      prevWindowEnd = windowEnd;
       const target = R.targetGain(
         resolvedRules.map((r) => r.rule),
         ruleStates
       );
-      // Ducking: land on the estimated onset. Releasing: wait until the audio now in the
-      // delay line, which may still hold the sound's tail, has played out.
-      const offset = target < currentGain ? (Number.isFinite(duckOffset) ? duckOffset : 0) : lookaheadSec();
-      setGain(target, fadeMs, offset);
+      // Ducking: land on the onset. Releasing: wait until everything classified so far,
+      // which may still include the sound's tail, has come out of the delay line.
+      const at = target < currentGain ? (Number.isFinite(duckAt) ? duckAt : 0) : windowEnd + L;
+      setGain(target, fadeMs, at);
 
       lastTop = classifier.topK(scores, 5);
       if (settings.debug) {
@@ -358,21 +368,19 @@
     }
   }
 
-  function onRuleStart(rule, scores, indices, offset, now) {
+  /** at: audio-clock time the swap should be heard; detectSec: onset → detection delay. */
+  function onRuleStart(rule, scores, indices, at, detectSec) {
     // Name the class that actually triggered (highest among the rule's classes).
     let best = indices[0];
     for (const i of indices) if (scores[i] > scores[best]) best = i;
     const sound = classifier.classes[best]?.name ?? rule.classes[0];
     const phrase = rule.action === "say" ? R.renderPhrase(rule.say.text, sound) : "";
-    const rise = riseAt[rule.id];
-    const detectMs = rise == null ? null : now - rise + CLASSIFY_EVERY_MS;
-    const late = detectMs != null && detectMs / 1000 > lookaheadSec();
+    const inSec = at - ctx.currentTime;
     log(
       `rule ${rule.id} fired on ${sound}`,
       phrase,
-      `| detected ~${detectMs == null ? "?" : Math.round(detectMs)} ms after onset,`,
-      `swap in ${offset.toFixed(2)} s`,
-      late ? "| LATE: raise Lookahead above the detection time" : ""
+      `| detected ~${Math.round(detectSec * 1000)} ms after onset,`,
+      inSec >= 0 ? `swap in ${inSec.toFixed(2)} s` : `LATE by ${(-inSec).toFixed(2)} s: raise Lookahead`
     );
     later(() => {
       if (!settings.enabled) return;
@@ -380,7 +388,7 @@
       lastSwap = { sound, phrase, action: rule.action, at: Date.now() };
       if (settings.showToast) toast(rule.action === "say" ? `${sound} → "${phrase}"` : `${sound} → ${rule.action}`);
       sendMeter(true);
-    }, Math.max(0, offset - (phrase ? SPEECH_STARTUP_SEC : 0)));
+    }, Math.max(0, inSec - (phrase ? SPEECH_STARTUP_SEC : 0)));
   }
 
   function speak(text, opts) {
