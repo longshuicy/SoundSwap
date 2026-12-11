@@ -85,3 +85,23 @@ test("renderPhrase substitutes {sound}", () => {
   assert.equal(R.renderPhrase("{sound}! {sound}?", "Meow"), "Meow! Meow?");
   assert.equal(R.renderPhrase(undefined, "x"), "");
 });
+
+test("trackRise remembers the first window of a rise and resets when low", () => {
+  assert.equal(R.trackRise(null, 0.01, 0.3, 100), null);
+  assert.equal(R.trackRise(null, 0.1, 0.3, 200), 200); // 0.1 >= 0.25 * 0.3
+  assert.equal(R.trackRise(200, 0.5, 0.3, 300), 200);
+  assert.equal(R.trackRise(200, 0.02, 0.3, 400), null);
+});
+
+test("onsetOffsetSec lands the swap on the estimated onset", () => {
+  const base = { now: 10_000, lookaheadSec: 1, windowSec: 0.975, slackSec: 0.2, marginSec: 0.1 };
+  // Rose 400 ms ago -> onset ~600 ms ago -> heard in ~400 ms, minus 100 ms margin.
+  assert.ok(Math.abs(R.onsetOffsetSec({ ...base, riseAt: 9_600 }) - 0.3) < 1e-9);
+  // Detected later than the lookahead: act immediately.
+  assert.equal(R.onsetOffsetSec({ ...base, riseAt: 8_000, lookaheadSec: 0.5 }), 0);
+  // Unknown or ancient rise: assume the sound began one window (+ slack) ago.
+  assert.equal(R.onsetOffsetSec({ ...base, riseAt: null }), 0);
+  assert.equal(R.onsetOffsetSec({ ...base, riseAt: 1_000, lookaheadSec: 2 }), R.onsetOffsetSec({ ...base, riseAt: null, lookaheadSec: 2 }));
+  // No lookahead: always immediate.
+  assert.equal(R.onsetOffsetSec({ ...base, riseAt: 9_900, lookaheadSec: 0 }), 0);
+});

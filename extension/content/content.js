@@ -7,8 +7,9 @@
  * ducks the gain and speaks the rule's phrase.
  *
  * Lookahead: the classifier hears the audio as soon as it is decoded, but the speakers get it
- * `lookaheadMs` later. A sound is recognised roughly ONSET_LEAD_SEC after it starts, so the duck
- * and the phrase are scheduled (lookahead − ONSET_LEAD_SEC) ahead, landing when you hear the sound.
+ * `lookaheadMs` later. When a rule fires, the sound's onset is estimated from when its score
+ * started rising (rules.trackRise), and the duck and phrase are scheduled for when that onset
+ * reaches the speakers. Releases wait the full lookahead so the tail is not let through.
  */
 (function () {
   "use strict";
@@ -17,8 +18,9 @@
   const { rules: R, settings: S, resampler: RS, classifier: C } = SS;
 
   const CLASSIFY_EVERY_MS = 100;
-  // Typical time from a sound starting to it crossing the threshold in a ~1 s window.
-  const ONSET_LEAD_SEC = 0.7;
+  const WINDOW_SEC = C.WINDOW_SAMPLES / RS.TARGET_RATE;
+  // Speech synthesis takes a moment to start; ask for it this much earlier than the duck.
+  const SPEECH_STARTUP_SEC = 0.15;
   const MAX_LOOKAHEAD_SEC = 2;
   const METER_EVERY_MS = 250;
 
@@ -45,8 +47,7 @@
   const pendingTimers = new Set(); // delayed speech/toasts, cleared when turned off
 
   const lookaheadSec = () => (settings.enabled ? settings.lookaheadMs / 1000 : 0);
-  // How far ahead of "now" an event detected now should take effect at the speakers.
-  const scheduleOffsetSec = () => Math.max(0, lookaheadSec() - ONSET_LEAD_SEC);
+  const riseAt = {}; // ruleId -> ms when its score began rising (null while low)
 
   function later(fn, sec) {
     if (sec <= 0) return fn();
@@ -312,19 +313,35 @@
       const scores = await classifier.classify(ring.read());
       const now = performance.now();
       let fadeMs = 80;
+      let duckOffset = Infinity;
       for (const { rule, indices } of resolvedRules) {
         const raw = R.ruleScore(scores, indices);
+        riseAt[rule.id] = R.trackRise(riseAt[rule.id] ?? null, raw, rule.advanced.threshold, now);
         const { state, events } = R.stepRule(ruleStates[rule.id] || R.createRuleState(), raw, rule.advanced, now);
         ruleStates[rule.id] = state;
         if (R.isDucking(state)) fadeMs = Math.min(fadeMs, rule.advanced.fadeMs);
-        if (events.includes("start")) onRuleStart(rule, scores, indices);
+        if (events.includes("start")) {
+          const offset = R.onsetOffsetSec({
+            riseAt: riseAt[rule.id],
+            now,
+            lookaheadSec: lookaheadSec(),
+            windowSec: WINDOW_SEC,
+            slackSec: (CLASSIFY_EVERY_MS + 100) / 1000,
+            marginSec: Math.max(0.05, rule.advanced.fadeMs / 1000),
+          });
+          duckOffset = Math.min(duckOffset, offset);
+          onRuleStart(rule, scores, indices, offset, now);
+        }
         if (events.includes("end")) log(`rule ${rule.id} released`);
       }
       const target = R.targetGain(
         resolvedRules.map((r) => r.rule),
         ruleStates
       );
-      setGain(target, fadeMs, scheduleOffsetSec());
+      // Ducking: land on the estimated onset. Releasing: wait until the audio now in the
+      // delay line, which may still hold the sound's tail, has played out.
+      const offset = target < currentGain ? (Number.isFinite(duckOffset) ? duckOffset : 0) : lookaheadSec();
+      setGain(target, fadeMs, offset);
 
       lastTop = classifier.topK(scores, 5);
       if (settings.debug) {
@@ -341,21 +358,29 @@
     }
   }
 
-  function onRuleStart(rule, scores, indices) {
+  function onRuleStart(rule, scores, indices, offset, now) {
     // Name the class that actually triggered (highest among the rule's classes).
     let best = indices[0];
     for (const i of indices) if (scores[i] > scores[best]) best = i;
     const sound = classifier.classes[best]?.name ?? rule.classes[0];
     const phrase = rule.action === "say" ? R.renderPhrase(rule.say.text, sound) : "";
-    const offset = scheduleOffsetSec();
-    log(`rule ${rule.id} fired on ${sound}`, phrase, offset ? `(plays in ${offset.toFixed(2)} s)` : "");
+    const rise = riseAt[rule.id];
+    const detectMs = rise == null ? null : now - rise + CLASSIFY_EVERY_MS;
+    const late = detectMs != null && detectMs / 1000 > lookaheadSec();
+    log(
+      `rule ${rule.id} fired on ${sound}`,
+      phrase,
+      `| detected ~${detectMs == null ? "?" : Math.round(detectMs)} ms after onset,`,
+      `swap in ${offset.toFixed(2)} s`,
+      late ? "| LATE: raise Lookahead above the detection time" : ""
+    );
     later(() => {
       if (!settings.enabled) return;
       if (phrase) speak(phrase, rule.say);
       lastSwap = { sound, phrase, action: rule.action, at: Date.now() };
       if (settings.showToast) toast(rule.action === "say" ? `${sound} → "${phrase}"` : `${sound} → ${rule.action}`);
       sendMeter(true);
-    }, offset);
+    }, Math.max(0, offset - (phrase ? SPEECH_STARTUP_SEC : 0)));
   }
 
   function speak(text, opts) {

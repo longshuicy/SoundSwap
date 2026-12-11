@@ -123,6 +123,35 @@
     return gain;
   }
 
+  // A rule's score at or above this fraction of its threshold counts as "the sound has begun".
+  const RISE_RATIO = 0.25;
+
+  /**
+   * Track when a rule's score began rising: returns the timestamp (ms) of the first window of
+   * the current rise, or null while the score is low.
+   */
+  function trackRise(prevRiseAt, raw, threshold, now) {
+    if (raw < RISE_RATIO * threshold) return null;
+    return prevRiseAt == null ? now : prevRiseAt;
+  }
+
+  /**
+   * Seconds from now until the onset of a just-detected sound reaches the speakers.
+   * @param {object} o
+   *   riseAt      ms timestamp from trackRise (null if unknown)
+   *   now         ms timestamp of this window
+   *   lookaheadSec  how long the audio is held back before the speakers
+   *   windowSec   classifier window length (the sound started at most this long ago)
+   *   slackSec    tick interval + audio delivery lag: how much earlier than riseAt it may have started
+   *   marginSec   how much early to act (fade time, speech start-up)
+   */
+  function onsetOffsetSec({ riseAt, now, lookaheadSec, windowSec, slackSec = 0.2, marginSec = 0.1 }) {
+    const earliest = now - (windowSec + slackSec) * 1000;
+    const start = riseAt == null ? earliest : Math.max(earliest, riseAt - slackSec * 1000);
+    const heardAt = start + lookaheadSec * 1000;
+    return Math.max(0, (heardAt - now) / 1000 - marginSec);
+  }
+
   /** Replace {sound} in the phrase with the triggering class name. */
   function renderPhrase(template, soundName) {
     return String(template ?? "").replace(/\{sound\}/g, soundName);
@@ -139,6 +168,9 @@
     ruleVolume,
     targetGain,
     renderPhrase,
+    RISE_RATIO,
+    trackRise,
+    onsetOffsetSec,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;
