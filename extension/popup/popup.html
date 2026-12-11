@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="row between">
+    <strong>SoundSwap</strong>
+    <label class="switch" title="Turn SoundSwap on or off">
+      <input type="checkbox" id="master" aria-label="SoundSwap on/off"><span></span>
+    </label>
+  </header>
+  <p id="status" class="status">Checking this tab…</p>
+
+  <section>
+    <h2>Hearing now</h2>
+    <ul id="meter" class="meter"></ul>
+  </section>
+
+  <p id="last-swap" class="muted"></p>
+
+  <section>
+    <h2>Rules</h2>
+    <ul id="rules" class="rules"></ul>
+  </section>
+
+  <footer><a href="#" id="open-settings">Open settings</a></footer>
+
+  <script src="../shared/settings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

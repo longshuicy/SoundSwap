@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SoundSwap settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <header>
+    <h1>SoundSwap</h1>
+    <p class="sub">Pick sounds to catch in YouTube videos and what to do when they play. Changes apply instantly.</p>
+  </header>
+
+  <main>
+    <section>
+      <div class="row between">
+        <h2>Rules</h2>
+        <div class="row gap">
+          <span class="muted">Presets:</span>
+          <button type="button" data-preset="doorbell">Doorbell</button>
+          <button type="button" data-preset="meow">Cat meow</button>
+          <button type="button" data-preset="bark">Dog bark</button>
+          <button type="button" id="add-rule" class="primary">Add rule</button>
+        </div>
+      </div>
+      <p id="classmap-warning" class="warning" hidden></p>
+      <div id="rules"></div>
+    </section>
+
+    <section class="global">
+      <h2>General</h2>
+      <label class="check"><input type="checkbox" id="g-enabled"> SoundSwap on</label>
+      <label class="check"><input type="checkbox" id="g-toast"> Show a toast on each swap</label>
+      <label class="check"><input type="checkbox" id="g-debug"> Debug logging to the page console</label>
+      <p class="muted">Enabled sites: YouTube (more sites are planned).</p>
+      <div class="row gap">
+        <button type="button" id="export">Export rules…</button>
+        <button type="button" id="import">Import rules…</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+        <button type="button" id="reset" class="danger">Reset to defaults</button>
+      </div>
+      <p id="saved" class="muted" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <template id="rule-template">
+    <article class="rule">
+      <div class="row between">
+        <label class="check"><input type="checkbox" class="r-enabled"> <strong>On</strong></label>
+        <button type="button" class="r-delete danger small">Delete</button>
+      </div>
+
+      <div class="field">
+        <span class="label">Sound</span>
+        <div class="combo-host"></div>
+        <p class="unknown warning" hidden></p>
+      </div>
+
+      <div class="field">
+        <span class="label">Action</span>
+        <div class="seg" role="radiogroup">
+          <label><input type="radio" value="say"> Say text</label>
+          <label><input type="radio" value="mute"> Mute</label>
+          <label><input type="radio" value="lower"> Lower volume</label>
+        </div>
+      </div>
+
+      <div class="say-only">
+        <label class="field">
+          <span class="label">What to say <span class="muted">(<code>{sound}</code> = the sound's name)</span></span>
+          <span class="row gap"><input type="text" class="r-text grow"><button type="button" class="r-preview">▶ Preview</button></span>
+        </label>
+        <div class="grid3">
+          <label class="field"><span class="label">Voice</span><select class="r-voice"></select></label>
+          <label class="field"><span class="label">Speed <output class="r-rate-out"></output></span>
+            <input type="range" class="r-rate" min="0.5" max="2" step="0.1"></label>
+          <label class="field"><span class="label">Pitch <output class="r-pitch-out"></output></span>
+            <input type="range" class="r-pitch" min="0" max="2" step="0.1"></label>
+        </div>
+      </div>
+
+      <label class="field volume-field">
+        <span class="label">Volume while active <output class="r-volume-out"></output></span>
+        <input type="range" class="r-volume" min="0" max="100" step="5">
+      </label>
+
+      <details>
+        <summary>Advanced</summary>
+        <div class="grid4">
+          <label class="field"><span class="label">Threshold</span>
+            <span class="row gap"><input type="range" class="r-threshold" min="0.05" max="0.95" step="0.01">
+            <input type="number" class="r-threshold-num" min="0.05" max="0.95" step="0.01"></span></label>
+          <label class="field"><span class="label">Cooldown (s)</span>
+            <input type="number" class="r-cooldown" min="0" max="30" step="0.5"></label>
+          <label class="field"><span class="label">Release (s)</span>
+            <input type="number" class="r-release" min="0.1" max="2" step="0.1"></label>
+          <label class="field"><span class="label">Fade (ms)</span>
+            <input type="number" class="r-fade" min="0" max="300" step="10"></label>
+        </div>
+        <p class="muted small">Raise the threshold for fewer false alarms, lower it to catch more. Cooldown is the minimum gap before the rule fires again; release is how long the score must stay low before the volume returns.</p>
+      </details>
+    </article>
+  </template>
+
+  <script src="../shared/settings.js"></script>
+  <script src="../shared/classmap.js"></script>
+  <script src="combobox.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

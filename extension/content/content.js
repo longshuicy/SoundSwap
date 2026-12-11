@@ -1,0 +1,382 @@
+/*
+ * SoundSwap content script.
+ * Finds the page's <video>, routes its audio through a Web Audio graph
+ *   video → MediaElementSource ─┬→ Gain (duck) → speakers
+ *                                └→ tap (AudioWorklet or ScriptProcessor) → classifier
+ * classifies the latest ~1 s every 250 ms, runs the rule state machine,
+ * ducks the gain and speaks the rule's phrase.
+ */
+(function () {
+  "use strict";
+
+  const SS = globalThis.SoundSwap;
+  const { rules: R, settings: S, resampler: RS, classifier: C } = SS;
+
+  const CLASSIFY_EVERY_MS = 250;
+  const METER_EVERY_MS = 250;
+
+  // ---------- state ----------
+  let settings = S.defaultSettings();
+  let ctx = null; // shared AudioContext
+  let workletReady = null; // Promise<boolean>
+  const graphs = new WeakMap(); // video -> { source, gain, tap }
+  const videos = new Set(); // videos with a graph
+  const ring = new RS.RingBuffer(C.WINDOW_SAMPLES);
+  let classifier = null;
+  let classifierLoading = null;
+  let status = "loading"; // loading | listening | paused | no-video | off | error
+  let errorMessage = "";
+  let ruleStates = {}; // ruleId -> state
+  let resolvedRules = []; // [{ rule, indices, unknown }]
+  let currentGain = 1;
+  let lastSwap = null; // { sound, phrase, at }
+  let lastTop = [];
+  let lastMeterSent = 0;
+  let classifyTimer = null;
+  let busy = false;
+  const meterPorts = new Set();
+
+  const log = (...args) => {
+    if (settings.debug) console.log("[SoundSwap]", ...args);
+  };
+  const warn = (...args) => console.warn("[SoundSwap]", ...args);
+
+  // ---------- settings ----------
+  async function loadSettings() {
+    const got = await chrome.storage.sync.get(S.STORAGE_KEY);
+    applySettings(got[S.STORAGE_KEY]);
+  }
+
+  function applySettings(raw) {
+    settings = S.normalizeSettings(raw);
+    resolveRules();
+    // Drop states for removed rules; keep the rest so a live edit does not re-fire.
+    const next = {};
+    for (const { rule } of resolvedRules) next[rule.id] = ruleStates[rule.id] || R.createRuleState();
+    ruleStates = next;
+    if (!settings.enabled) {
+      setGain(1, 0);
+      speechSynthesis.cancel();
+    } else {
+      // Turning on while a video is already playing: attach without waiting for the next "play".
+      document.querySelectorAll("video").forEach((v) => {
+        if (!v.paused && v.__soundswapOnPlay) v.__soundswapOnPlay();
+      });
+    }
+    updateStatus();
+    log("settings applied", settings);
+  }
+
+  function resolveRules() {
+    if (!classifier || !classifier.classes.length) {
+      resolvedRules = [];
+      return;
+    }
+    resolvedRules = settings.rules
+      .filter((r) => r.enabled && r.classes.length)
+      .map((rule) => {
+        const { indices, unknown } = SS.classmap.resolveNames(classifier.classes, rule.classes);
+        if (unknown.length) warn(`rule ${rule.id}: unknown classes ignored:`, unknown);
+        return { rule, indices, unknown };
+      })
+      .filter((r) => r.indices.length);
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "sync" && changes[S.STORAGE_KEY]) applySettings(changes[S.STORAGE_KEY].newValue);
+  });
+
+  // ---------- classifier ----------
+  function ensureClassifier() {
+    if (classifierLoading) return classifierLoading;
+    classifier = new C.Classifier({
+      modelUrl: chrome.runtime.getURL("model/model.json"),
+      classMapUrl: chrome.runtime.getURL("model/yamnet_class_map.csv"),
+      log: (...a) => console.info("[SoundSwap]", ...a),
+    });
+    classifierLoading = classifier
+      .load()
+      .then(() => {
+        resolveRules();
+        applySettings(settings); // re-resolve with class names now known
+      })
+      .catch((e) => {
+        status = "error";
+        errorMessage = `Model failed to load: ${e.message}`;
+        warn(errorMessage, e);
+        throw e;
+      });
+    return classifierLoading;
+  }
+
+  // ---------- audio graph ----------
+  function ensureContext() {
+    if (ctx) return ctx;
+    ctx = new AudioContext({ latencyHint: "playback" });
+    workletReady = ctx.audioWorklet
+      .addModule(chrome.runtime.getURL("content/tap-worklet.js"))
+      .then(() => true)
+      .catch((e) => {
+        warn("AudioWorklet blocked, using ScriptProcessor fallback", e);
+        return false;
+      });
+    return ctx;
+  }
+
+  async function attach(video) {
+    if (graphs.has(video)) return graphs.get(video);
+    const ac = ensureContext();
+    let source;
+    try {
+      source = ac.createMediaElementSource(video);
+    } catch (e) {
+      // Another script already owns this element's audio; we cannot tap it.
+      warn("createMediaElementSource failed", e);
+      return null;
+    }
+    const gain = ac.createGain();
+    gain.gain.value = currentGain;
+    source.connect(gain).connect(ac.destination);
+
+    const graph = { source, gain, tap: null };
+    graphs.set(video, graph);
+    videos.add(video);
+
+    const useWorklet = await workletReady;
+    if (useWorklet) {
+      const node = new AudioWorkletNode(ac, "soundswap-tap", {
+        numberOfInputs: 1,
+        numberOfOutputs: 0,
+        channelCountMode: "explicit",
+        channelCount: 2,
+      });
+      node.port.onmessage = (ev) => onSamples(video, ev.data);
+      source.connect(node);
+      graph.tap = node;
+    } else {
+      const resampler = new RS.Resampler(ac.sampleRate);
+      const node = ac.createScriptProcessor(4096, 2, 1);
+      node.onaudioprocess = (ev) => {
+        const ib = ev.inputBuffer;
+        const chans = [];
+        for (let c = 0; c < ib.numberOfChannels; c++) chans.push(ib.getChannelData(c));
+        onSamples(video, resampler.process(chans));
+      };
+      // ScriptProcessor only runs when connected to the destination; route through a muted gain.
+      const sink = ac.createGain();
+      sink.gain.value = 0;
+      source.connect(node).connect(sink).connect(ac.destination);
+      graph.tap = node;
+    }
+    log("attached to video", video);
+    return graph;
+  }
+
+  function onSamples(video, samples) {
+    if (!video.paused) ring.push(samples);
+  }
+
+  function setGain(target, fadeMs) {
+    if (!ctx) {
+      currentGain = target;
+      return;
+    }
+    if (Math.abs(target - currentGain) < 1e-4) return;
+    currentGain = target;
+    const t = ctx.currentTime;
+    const tau = Math.max(fadeMs, 1) / 1000 / 3; // ~95% of the way after fadeMs
+    for (const v of videos) {
+      const g = graphs.get(v)?.gain;
+      if (!g) continue;
+      g.gain.cancelScheduledValues(t);
+      g.gain.setTargetAtTime(target, t, tau);
+    }
+  }
+
+  // ---------- video discovery ----------
+  function watchVideo(video) {
+    if (video.__soundswapWatched) return;
+    video.__soundswapWatched = true;
+    const onPlay = async () => {
+      if (!settings.enabled) return;
+      ensureClassifier().catch(() => {});
+      await attach(video);
+      if (ctx && ctx.state === "suspended") await ctx.resume().catch(() => {});
+      startLoop();
+      updateStatus();
+    };
+    video.__soundswapOnPlay = onPlay;
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", updateStatus);
+    video.addEventListener("seeking", () => ring.clear());
+    if (!video.paused) onPlay();
+  }
+
+  function scan() {
+    document.querySelectorAll("video").forEach(watchVideo);
+    updateStatus();
+  }
+
+  new MutationObserver((muts) => {
+    for (const m of muts) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.tagName === "VIDEO") watchVideo(n);
+        else if (n.querySelectorAll) n.querySelectorAll("video").forEach(watchVideo);
+      }
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+
+  document.addEventListener("yt-navigate-finish", () => {
+    ring.clear();
+    scan();
+  });
+
+  // ---------- main loop ----------
+  function playingVideo() {
+    for (const v of videos) if (!v.paused && v.isConnected) return v;
+    return null;
+  }
+
+  function updateStatus() {
+    if (status === "error") return;
+    if (!settings.enabled) status = "off";
+    else if (!document.querySelector("video")) status = "no-video";
+    else if (classifierLoading && !classifier?.model) status = "loading";
+    else if (playingVideo()) status = "listening";
+    else status = "paused";
+  }
+
+  function startLoop() {
+    if (classifyTimer) return;
+    classifyTimer = setInterval(tick, CLASSIFY_EVERY_MS);
+  }
+
+  async function tick() {
+    updateStatus();
+    if (busy || !settings.enabled || !classifier?.model || !playingVideo() || !ring.isFull()) return;
+    busy = true;
+    try {
+      const scores = await classifier.classify(ring.read());
+      const now = performance.now();
+      let fadeMs = 80;
+      for (const { rule, indices } of resolvedRules) {
+        const raw = R.ruleScore(scores, indices);
+        const { state, events } = R.stepRule(ruleStates[rule.id] || R.createRuleState(), raw, rule.advanced, now);
+        ruleStates[rule.id] = state;
+        if (R.isDucking(state)) fadeMs = Math.min(fadeMs, rule.advanced.fadeMs);
+        if (events.includes("start")) onRuleStart(rule, scores, indices);
+        if (events.includes("end")) log(`rule ${rule.id} released`);
+      }
+      const target = R.targetGain(
+        resolvedRules.map((r) => r.rule),
+        ruleStates
+      );
+      setGain(target, fadeMs);
+
+      lastTop = classifier.topK(scores, 5);
+      if (settings.debug) {
+        log(
+          `${classifier.lastInferenceMs.toFixed(0)} ms`,
+          lastTop.map((t) => `${t.name} ${(t.score * 100).toFixed(0)}%`).join(", ")
+        );
+      }
+      sendMeter();
+    } catch (e) {
+      warn("classification failed", e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function onRuleStart(rule, scores, indices) {
+    // Name the class that actually triggered (highest among the rule's classes).
+    let best = indices[0];
+    for (const i of indices) if (scores[i] > scores[best]) best = i;
+    const sound = classifier.classes[best]?.name ?? rule.classes[0];
+    let phrase = "";
+    if (rule.action === "say") {
+      phrase = R.renderPhrase(rule.say.text, sound);
+      speak(phrase, rule.say);
+    }
+    lastSwap = { sound, phrase, action: rule.action, at: Date.now() };
+    log(`rule ${rule.id} fired on ${sound}`, phrase);
+    if (settings.showToast) toast(rule.action === "say" ? `${sound} → "${phrase}"` : `${sound} → ${rule.action}`);
+    sendMeter(true);
+  }
+
+  function speak(text, opts) {
+    if (!text) return;
+    const u = new SpeechSynthesisUtterance(text);
+    if (opts.voice) {
+      const v = speechSynthesis.getVoices().find((x) => x.name === opts.voice);
+      if (v) u.voice = v;
+    }
+    u.rate = opts.rate;
+    u.pitch = opts.pitch;
+    speechSynthesis.speak(u); // queued, so overlapping rules play in order
+  }
+
+  // ---------- toast ----------
+  let toastHost = null;
+  let toastTimer = null;
+  function toast(text) {
+    if (!toastHost) {
+      toastHost = document.createElement("div");
+      toastHost.style.cssText = "position:fixed;z-index:2147483647;left:50%;bottom:72px;transform:translateX(-50%);pointer-events:none";
+      const shadow = toastHost.attachShadow({ mode: "closed" });
+      shadow.innerHTML = `<style>
+        div{font:500 14px/1.3 system-ui,sans-serif;color:#fff;background:rgba(20,20,20,.85);
+        padding:8px 14px;border-radius:999px;opacity:0;transition:opacity .2s}
+        div.on{opacity:1}</style><div></div>`;
+      toastHost._el = shadow.querySelector("div");
+      document.documentElement.appendChild(toastHost);
+    }
+    const el = toastHost._el;
+    el.textContent = `SoundSwap: ${text}`;
+    el.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("on"), 2000);
+  }
+
+  // ---------- popup live meter ----------
+  function meterPayload() {
+    return {
+      type: "meter",
+      status,
+      error: errorMessage,
+      top: lastTop.map(({ index, name, score }) => ({ index, name, score })),
+      lastSwap,
+      inferenceMs: classifier?.lastInferenceMs ?? 0,
+      backend: classifier?.backend ?? null,
+    };
+  }
+
+  function sendMeter(force = false) {
+    if (!meterPorts.size) return;
+    const now = performance.now();
+    if (!force && now - lastMeterSent < METER_EVERY_MS) return;
+    lastMeterSent = now;
+    const msg = meterPayload();
+    for (const p of meterPorts) {
+      try {
+        p.postMessage(msg);
+      } catch {
+        meterPorts.delete(p);
+      }
+    }
+  }
+
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== "soundswap-meter") return;
+    meterPorts.add(port);
+    port.onDisconnect.addListener(() => meterPorts.delete(port));
+    updateStatus();
+    port.postMessage(meterPayload());
+  });
+
+  // ---------- start ----------
+  loadSettings()
+    .then(scan)
+    .catch((e) => warn("init failed", e));
+})();

@@ -1,0 +1,25 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Node (tests / tooling only)
+node_modules/
+npm-debug.log*
+
+# Third-party assets fetched by scripts/fetch-assets.sh (not committed)
+extension/model/*
+!extension/model/.gitkeep
+extension/lib/tf.min.js
+
+# Packaging output
+dist/
+*.zip
+*.crx
+*.pem
+
+# Local env
+.env
+.env.*

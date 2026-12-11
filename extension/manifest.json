@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "SoundSwap",
+  "version": "0.1.0",
+  "description": "Swap sounds in videos for a phrase of your choice.",
+  "permissions": ["storage", "activeTab"],
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": [
+        "lib/tf.min.js",
+        "shared/settings.js",
+        "shared/rules.js",
+        "shared/classmap.js",
+        "shared/resampler.js",
+        "content/classifier.js",
+        "content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["model/*", "content/tap-worklet.js", "shared/resampler.js"],
+      "matches": ["https://www.youtube.com/*"]
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_icon": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+  },
+  "options_page": "options/options.html",
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

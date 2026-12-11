@@ -1,0 +1,12 @@
+{
+  "name": "soundswap",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome extension that swaps recognized sounds in YouTube videos for a spoken phrase.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/",
+    "fetch-assets": "bash scripts/fetch-assets.sh",
+    "package": "bash scripts/package.sh"
+  }
+}
