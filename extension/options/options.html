@@ -32,6 +32,11 @@
       <label class="check"><input type="checkbox" id="g-enabled"> SoundSwap on</label>
       <label class="check"><input type="checkbox" id="g-toast"> Show a toast on each swap</label>
       <label class="check"><input type="checkbox" id="g-debug"> Debug logging to the page console</label>
+      <label class="check">Lookahead
+        <input type="number" id="g-lookahead" min="0" max="2000" step="100" style="width:6em"> ms</label>
+      <p class="muted">Holds the video's sound back by this much so a sound is recognised and swapped
+        before you hear it. Higher is more on time, but the sound lags the picture by the same amount.
+        0 turns it off (the swap then comes a moment after the sound).</p>
       <p class="muted">Enabled sites: YouTube (more sites are planned).</p>
       <div class="row gap">
         <button type="button" id="export">Export rules…</button>

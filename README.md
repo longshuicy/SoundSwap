@@ -58,7 +58,9 @@ npm run package        # zip into dist/ with license files
 node scripts/make-icons.js
 ```
 
-Known limits: the first 0.5–1 s of a sound is heard before the swap starts;
+Known limits: recognising a sound takes about 0.7 s, so by default the video's audio is
+held back 1 s ("Lookahead" in settings) to swap it on time, which makes the sound lag
+the picture by that much; set Lookahead to 0 for in-sync sound and late swaps;
 speech under the target sound is ducked too; DRM sites (Netflix etc.) cannot be
 supported. Settings are one `chrome.storage.sync` item (8 KB limit, roughly 25 rules).
 

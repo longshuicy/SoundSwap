@@ -73,6 +73,7 @@
     $("#g-enabled").checked = settings.enabled;
     $("#g-toast").checked = settings.showToast;
     $("#g-debug").checked = settings.debug;
+    $("#g-lookahead").value = settings.lookaheadMs;
     const host = $("#rules");
     host.innerHTML = "";
     if (!settings.rules.length) {
@@ -214,6 +215,13 @@
     });
     $("#g-debug").addEventListener("change", (e) => {
       settings.debug = e.target.checked;
+      save();
+    });
+    $("#g-lookahead").addEventListener("change", (e) => {
+      const [lo, hi] = S.LIMITS.lookaheadMs;
+      const n = Number(e.target.value);
+      settings.lookaheadMs = Number.isFinite(n) ? Math.round(Math.min(hi, Math.max(lo, n))) : S.LOOKAHEAD_DEFAULT_MS;
+      e.target.value = settings.lookaheadMs;
       save();
     });
     $("#add-rule").addEventListener("click", () => {

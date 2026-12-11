@@ -24,7 +24,10 @@
     volume: [0, 100],
     rate: [0.1, 3],
     pitch: [0, 2],
+    lookaheadMs: [0, 2000],
   });
+  // Delay the video's audio by this much so a sound is recognised before you hear it.
+  const LOOKAHEAD_DEFAULT_MS = 1000;
 
   function newId() {
     return "r_" + Math.random().toString(36).slice(2, 10);
@@ -71,6 +74,7 @@
       sites: ["youtube.com"],
       showToast: true,
       debug: false,
+      lookaheadMs: LOOKAHEAD_DEFAULT_MS,
       rules: [PRESETS.doorbell()],
     };
   }
@@ -124,6 +128,7 @@
       sites: Array.isArray(raw.sites) ? raw.sites.filter((s) => typeof s === "string") : d.sites,
       showToast: raw.showToast !== false,
       debug: raw.debug === true,
+      lookaheadMs: Math.round(clamp(raw.lookaheadMs, LIMITS.lookaheadMs, LOOKAHEAD_DEFAULT_MS)),
       rules,
     };
   }
@@ -134,6 +139,7 @@
     ACTIONS,
     ADVANCED_DEFAULTS,
     LIMITS,
+    LOOKAHEAD_DEFAULT_MS,
     PRESETS,
     makeRule,
     defaultSettings,

@@ -35,3 +35,12 @@ test("presets produce valid rules", () => {
     assert.deepEqual(S.normalizeRule(r), r);
   }
 });
+
+test("lookaheadMs defaults, clamps and rounds", () => {
+  assert.equal(S.defaultSettings().lookaheadMs, S.LOOKAHEAD_DEFAULT_MS);
+  assert.equal(S.normalizeSettings({ rules: [] }).lookaheadMs, S.LOOKAHEAD_DEFAULT_MS);
+  assert.equal(S.normalizeSettings({ lookaheadMs: 99999 }).lookaheadMs, 2000);
+  assert.equal(S.normalizeSettings({ lookaheadMs: -5 }).lookaheadMs, 0);
+  assert.equal(S.normalizeSettings({ lookaheadMs: "abc" }).lookaheadMs, S.LOOKAHEAD_DEFAULT_MS);
+  assert.equal(S.normalizeSettings({ lookaheadMs: 750.4 }).lookaheadMs, 750);
+});

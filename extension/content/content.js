@@ -1,10 +1,14 @@
 /*
  * SoundSwap content script.
  * Finds the page's <video>, routes its audio through a Web Audio graph
- *   video → MediaElementSource ─┬→ Gain (duck) → speakers
+ *   video → MediaElementSource ─┬→ Delay (lookahead) → Gain (duck) → Gain (seek mute) → speakers
  *                                └→ tap (AudioWorklet or ScriptProcessor) → classifier
- * classifies the latest ~1 s every 250 ms, runs the rule state machine,
+ * classifies the latest ~1 s every 100 ms, runs the rule state machine,
  * ducks the gain and speaks the rule's phrase.
+ *
+ * Lookahead: the classifier hears the audio as soon as it is decoded, but the speakers get it
+ * `lookaheadMs` later. A sound is recognised roughly ONSET_LEAD_SEC after it starts, so the duck
+ * and the phrase are scheduled (lookahead − ONSET_LEAD_SEC) ahead, landing when you hear the sound.
  */
 (function () {
   "use strict";
@@ -12,7 +16,10 @@
   const SS = globalThis.SoundSwap;
   const { rules: R, settings: S, resampler: RS, classifier: C } = SS;
 
-  const CLASSIFY_EVERY_MS = 250;
+  const CLASSIFY_EVERY_MS = 100;
+  // Typical time from a sound starting to it crossing the threshold in a ~1 s window.
+  const ONSET_LEAD_SEC = 0.7;
+  const MAX_LOOKAHEAD_SEC = 2;
   const METER_EVERY_MS = 250;
 
   // ---------- state ----------
@@ -35,6 +42,20 @@
   let classifyTimer = null;
   let busy = false;
   const meterPorts = new Set();
+  const pendingTimers = new Set(); // delayed speech/toasts, cleared when turned off
+
+  const lookaheadSec = () => (settings.enabled ? settings.lookaheadMs / 1000 : 0);
+  // How far ahead of "now" an event detected now should take effect at the speakers.
+  const scheduleOffsetSec = () => Math.max(0, lookaheadSec() - ONSET_LEAD_SEC);
+
+  function later(fn, sec) {
+    if (sec <= 0) return fn();
+    const id = setTimeout(() => {
+      pendingTimers.delete(id);
+      fn();
+    }, sec * 1000);
+    pendingTimers.add(id);
+  }
 
   const log = (...args) => {
     if (settings.debug) console.log("[SoundSwap]", ...args);
@@ -54,8 +75,11 @@
     const next = {};
     for (const { rule } of resolvedRules) next[rule.id] = ruleStates[rule.id] || R.createRuleState();
     ruleStates = next;
+    applyLookahead();
     if (!settings.enabled) {
       setGain(1, 0);
+      for (const id of pendingTimers) clearTimeout(id);
+      pendingTimers.clear();
       speechSynthesis.cancel();
     } else {
       // Turning on while a video is already playing: attach without waiting for the next "play".
@@ -134,11 +158,14 @@
       warn("createMediaElementSource failed", e);
       return null;
     }
+    const delay = ac.createDelay(MAX_LOOKAHEAD_SEC);
+    delay.delayTime.value = lookaheadSec();
     const gain = ac.createGain();
     gain.gain.value = currentGain;
-    source.connect(gain).connect(ac.destination);
+    const mute = ac.createGain();
+    source.connect(delay).connect(gain).connect(mute).connect(ac.destination);
 
-    const graph = { source, gain, tap: null };
+    const graph = { source, delay, gain, mute, tap: null };
     graphs.set(video, graph);
     videos.add(video);
 
@@ -176,14 +203,36 @@
     if (!video.paused) ring.push(samples);
   }
 
-  function setGain(target, fadeMs) {
+  function applyLookahead() {
+    if (!ctx) return;
+    const sec = lookaheadSec();
+    for (const v of videos) {
+      const d = graphs.get(v)?.delay;
+      if (d && Math.abs(d.delayTime.value - sec) > 1e-3) {
+        d.delayTime.setValueAtTime(sec, ctx.currentTime);
+        muteFor(v, sec); // the delay line holds audio from the old setting
+      }
+    }
+  }
+
+  /** Silence a video's output while its delay line still holds stale audio (after a seek). */
+  function muteFor(video, sec) {
+    const m = graphs.get(video)?.mute;
+    if (!m || !ctx || sec <= 0) return;
+    const t = ctx.currentTime;
+    m.gain.cancelScheduledValues(t);
+    m.gain.setValueAtTime(0, t);
+    m.gain.setTargetAtTime(1, t + sec, 0.02);
+  }
+
+  function setGain(target, fadeMs, offsetSec = 0) {
     if (!ctx) {
       currentGain = target;
       return;
     }
     if (Math.abs(target - currentGain) < 1e-4) return;
     currentGain = target;
-    const t = ctx.currentTime;
+    const t = ctx.currentTime + offsetSec;
     const tau = Math.max(fadeMs, 1) / 1000 / 3; // ~95% of the way after fadeMs
     for (const v of videos) {
       const g = graphs.get(v)?.gain;
@@ -208,7 +257,10 @@
     video.__soundswapOnPlay = onPlay;
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", updateStatus);
-    video.addEventListener("seeking", () => ring.clear());
+    video.addEventListener("seeking", () => {
+      ring.clear();
+      muteFor(video, lookaheadSec());
+    });
     if (!video.paused) onPlay();
   }
 
@@ -272,7 +324,7 @@
         resolvedRules.map((r) => r.rule),
         ruleStates
       );
-      setGain(target, fadeMs);
+      setGain(target, fadeMs, scheduleOffsetSec());
 
       lastTop = classifier.topK(scores, 5);
       if (settings.debug) {
@@ -294,15 +346,16 @@
     let best = indices[0];
     for (const i of indices) if (scores[i] > scores[best]) best = i;
     const sound = classifier.classes[best]?.name ?? rule.classes[0];
-    let phrase = "";
-    if (rule.action === "say") {
-      phrase = R.renderPhrase(rule.say.text, sound);
-      speak(phrase, rule.say);
-    }
-    lastSwap = { sound, phrase, action: rule.action, at: Date.now() };
-    log(`rule ${rule.id} fired on ${sound}`, phrase);
-    if (settings.showToast) toast(rule.action === "say" ? `${sound} → "${phrase}"` : `${sound} → ${rule.action}`);
-    sendMeter(true);
+    const phrase = rule.action === "say" ? R.renderPhrase(rule.say.text, sound) : "";
+    const offset = scheduleOffsetSec();
+    log(`rule ${rule.id} fired on ${sound}`, phrase, offset ? `(plays in ${offset.toFixed(2)} s)` : "");
+    later(() => {
+      if (!settings.enabled) return;
+      if (phrase) speak(phrase, rule.say);
+      lastSwap = { sound, phrase, action: rule.action, at: Date.now() };
+      if (settings.showToast) toast(rule.action === "say" ? `${sound} → "${phrase}"` : `${sound} → ${rule.action}`);
+      sendMeter(true);
+    }, offset);
   }
 
   function speak(text, opts) {
