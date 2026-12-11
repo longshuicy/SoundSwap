@@ -36,6 +36,7 @@ curl -fsSL --show-error --retry 3 -o "$MODEL_DIR/yamnet_class_map.csv" "$CLASS_M
 
 echo "→ TensorFlow.js $TFJS_VERSION"
 curl -fsSL --show-error --retry 3 -o "$LIB_DIR/tf.min.js" "$TFJS"
+node "$ROOT/scripts/patch-tfjs.js" "$LIB_DIR/tf.min.js"
 
 ROWS=$(($(wc -l < "$MODEL_DIR/yamnet_class_map.csv") - 1))
 echo
