@@ -24,6 +24,12 @@
     async load() {
       const tf = root.tf;
       if (!tf) throw new Error("TensorFlow.js not loaded (lib/tf.min.js missing?)");
+      if (typeof tf.setBackend !== "function" || typeof tf.loadGraphModel !== "function") {
+        throw new Error(
+          "TensorFlow.js failed to initialize (see the first error in the console; " +
+            "shared/tf-prelude.js must load before lib/tf.min.js)"
+        );
+      }
 
       try {
         await tf.setBackend("webgl");
