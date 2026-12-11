@@ -19,7 +19,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 echo "→ YAMNet TF.js model (Kaggle)"
-curl -fSL --retry 3 -o "$TMP/yamnet.tar.gz" "$YAMNET_TARBALL"
+curl -fsSL --show-error --retry 3 -o "$TMP/yamnet.tar.gz" "$YAMNET_TARBALL"
 mkdir -p "$TMP/yamnet"
 tar -xzf "$TMP/yamnet.tar.gz" -C "$TMP/yamnet"
 MODEL_JSON="$(find "$TMP/yamnet" -name model.json | head -n1)"
@@ -29,12 +29,13 @@ if [[ -z "$MODEL_JSON" ]]; then
 fi
 find "$MODEL_DIR" -maxdepth 1 \( -name 'model.json' -o -name '*.bin' \) -delete
 cp "$(dirname "$MODEL_JSON")"/model.json "$(dirname "$MODEL_JSON")"/*.bin "$MODEL_DIR/"
+chmod 644 "$MODEL_DIR"/model.json "$MODEL_DIR"/*.bin
 
 echo "→ YAMNet class map"
-curl -fSL --retry 3 -o "$MODEL_DIR/yamnet_class_map.csv" "$CLASS_MAP"
+curl -fsSL --show-error --retry 3 -o "$MODEL_DIR/yamnet_class_map.csv" "$CLASS_MAP"
 
 echo "→ TensorFlow.js $TFJS_VERSION"
-curl -fSL --retry 3 -o "$LIB_DIR/tf.min.js" "$TFJS"
+curl -fsSL --show-error --retry 3 -o "$LIB_DIR/tf.min.js" "$TFJS"
 
 ROWS=$(($(wc -l < "$MODEL_DIR/yamnet_class_map.csv") - 1))
 echo
