@@ -8,7 +8,7 @@ Detection uses Google's [YAMNet](https://github.com/tensorflow/models/tree/maste
 classifier (521 sound classes) running in the browser with TensorFlow.js. No audio
 leaves your computer.
 
-Status: **v0.1 in progress** (milestones M0 + M1 of the design doc).
+Status: working prototype (v0.1).
 
 ## Setup
 

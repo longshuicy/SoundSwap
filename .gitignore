@@ -23,3 +23,12 @@ dist/
 # Local env
 .env
 .env.*
+
+# Temporary copies made by scripts/package.sh
+extension/LICENSE
+extension/THIRD_PARTY_NOTICES.md
+extension/LICENSE-APACHE-2.0.txt
+
+# Logs / coverage
+*.log
+coverage/
