@@ -52,12 +52,22 @@ test("score returning during release goes back to active without a new start", (
   assert.equal(log.filter((l) => l.events.includes("start")).length, 1);
 });
 
-test("cooldown blocks a re-trigger", () => {
-  // release 0.5 s, cooldown 3 s; a new sound 1 s after release must not fire.
+test("a sound during cooldown is ducked again without repeating the phrase", () => {
+  // release 0.5 s, cooldown 3 s; a new sound 1 s after release.
   const scores = [0.5, 0.5, 0, 0, 0, 0, 0.5, 0.5, 0.5];
   const log = run(scores);
+  assert.equal(log[5].state, "cooldown");
   assert.equal(log.filter((l) => l.events.includes("start")).length, 1);
-  assert.ok(log.slice(6).every((l) => l.state === "cooldown"));
+  assert.deepEqual(log[7].events, ["resume"]); // index 6 averages to 0.25
+  assert.ok(log.slice(7).every((l) => l.state === "active"));
+});
+
+test("cooldown counts from the last phrase, not from when the sound ended", () => {
+  // 250 ms steps, cooldown 3 s. First sound starts at 0 ms; second at 3.25 s gets a new phrase
+  // even though the first only ended at ~1 s.
+  const scores = [0.5, 0.5, 0, 0, 0, ...Array(8).fill(0), 0.5, 0.5, 0.5];
+  const log = run(scores);
+  assert.equal(log.filter((l) => l.events.includes("start")).length, 2);
 });
 
 test("fires again after cooldown if sound is still present", () => {

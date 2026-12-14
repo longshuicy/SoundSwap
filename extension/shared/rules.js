@@ -51,7 +51,12 @@
    * @param {number} raw    the rule's raw score for this window (0..1)
    * @param {object} adv    { threshold, cooldownSec, releaseSec }
    * @param {number} now    timestamp in ms
-   * @returns {{ state: object, events: string[] }} events: "start" | "end"
+   * @returns {{ state: object, events: string[] }} events:
+   *   "start"  sound began: duck and speak the phrase
+   *   "resume" sound came back during cooldown: duck again, but don't repeat the phrase
+   *   "end"    sound gone: restore volume
+   * Cooldown is the minimum gap between phrases, counted from the last "start"; it never
+   * stops the sound being ducked.
    */
   function stepRule(prev, raw, adv, now) {
     const s = {
@@ -65,9 +70,17 @@
 
     switch (s.state) {
       case STATES.IDLE:
-        if (score >= threshold && now >= s.cooldownUntil) {
+      case STATES.COOLDOWN:
+        if (score >= threshold) {
           s.state = STATES.ACTIVE;
-          events.push("start");
+          if (now >= s.cooldownUntil) {
+            events.push("start");
+            s.cooldownUntil = now + adv.cooldownSec * 1000;
+          } else {
+            events.push("resume");
+          }
+        } else if (now >= s.cooldownUntil) {
+          s.state = STATES.IDLE;
         }
         break;
       case STATES.ACTIVE:
@@ -80,19 +93,8 @@
         if (score >= threshold) {
           s.state = STATES.ACTIVE;
         } else if (now - s.releaseStartedAt >= adv.releaseSec * 1000) {
-          s.state = STATES.COOLDOWN;
-          s.cooldownUntil = now + adv.cooldownSec * 1000;
+          s.state = now < s.cooldownUntil ? STATES.COOLDOWN : STATES.IDLE;
           events.push("end");
-        }
-        break;
-      case STATES.COOLDOWN:
-        if (now >= s.cooldownUntil) {
-          s.state = STATES.IDLE;
-          // Re-evaluate immediately so a sound that is already loud can fire.
-          if (score >= threshold) {
-            s.state = STATES.ACTIVE;
-            events.push("start");
-          }
         }
         break;
       default:

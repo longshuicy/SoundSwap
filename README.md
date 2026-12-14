@@ -48,6 +48,8 @@ video → MediaElementSource ─┬→ Gain (duck) → speakers
 
 Each rule moves Idle → Active (score ≥ threshold) → Releasing (score < 0.7 ×
 threshold) → Cooldown → Idle. Scores are averaged over the last 2 windows.
+Cooldown is the minimum gap between phrases, counted from the last one; a
+sound that returns sooner is still ducked, just without repeating the phrase.
 If several rules are active the lowest volume wins.
 
 ## Development

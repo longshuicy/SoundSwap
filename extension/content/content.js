@@ -334,12 +334,13 @@
         const { state, events } = R.stepRule(ruleStates[rule.id] || R.createRuleState(), raw, rule.advanced, now);
         ruleStates[rule.id] = state;
         if (R.isDucking(state)) fadeMs = Math.min(fadeMs, rule.advanced.fadeMs);
-        if (events.includes("start")) {
+        if (events.includes("start") || events.includes("resume")) {
           const onset = R.estimateOnset({ riseFrom: riseFrom[rule.id], windowEnd, windowSec: WINDOW_SEC });
           // Start fading in time to be fully down when the onset is heard.
           const at = onset + L - Math.max(0.05, rule.advanced.fadeMs / 1000);
           duckAt = Math.min(duckAt, at);
-          onRuleStart(rule, scores, indices, at, windowEnd - onset);
+          if (events.includes("start")) onRuleStart(rule, scores, indices, at, windowEnd - onset);
+          else log(`rule ${rule.id} ducking again (in cooldown, phrase not repeated), in ${(at - ctx.currentTime).toFixed(2)} s`);
         }
         if (events.includes("end")) log(`rule ${rule.id} released`);
       }
